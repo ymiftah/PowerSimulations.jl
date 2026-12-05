@@ -80,6 +80,7 @@ function _run_sim_test(path, sim, variables, model_defs, cache_rules, seed)
     open_store(HdfSimulationStore, path, "w") do store
         sim_time = sim["initial_time"]
         _initialize!(store, sim, variables, model_defs, cache_rules)
+        size_matches = true
         for _ in 1:sim["num_steps"]
             for model in keys(model_defs)
                 model_time = sim_time
@@ -99,6 +100,8 @@ function _run_sim_test(path, sim, variables, model_defs, cache_rules, seed)
                                 1:size(data)[1],
                             ),
                         )
+                        size_matches &=
+                            PSI.get_size(store.cache) == PSI._compute_size(store.cache)
                         _verify_data(data, store, model, key, model_time, columns)
                     end
 
@@ -108,6 +111,7 @@ function _run_sim_test(path, sim, variables, model_defs, cache_rules, seed)
 
             sim_time += sim["step_resolution"]
         end
+        @test size_matches
 
         for output_cache in values(store.cache.data)
             if PSI.should_keep_in_cache(output_cache)
@@ -119,6 +123,11 @@ function _run_sim_test(path, sim, variables, model_defs, cache_rules, seed)
 
         flush(store)
         @test !has_dirty(store.cache)
+        size_after_flush = PSI.get_size(store.cache)
+        PSI.set_cache_flush_rules!(store, cache_rules)
+        @test size_after_flush ==
+              PSI.get_size(store.cache) ==
+              PSI._compute_size(store.cache) > 0
     end
 end
 
@@ -251,6 +260,94 @@ end
     PSI.add_result!(cache, timestamp2, ones(2), false)
     PSI.discard_results!(cache, [timestamp1, timestamp2])
     @test isempty(cache.data)
+end
+
+@testset "Test OptimizationOutputCaches size tracking" begin
+    rng = MersenneTwister(42)
+    model = :ED
+    specs = (
+        (PSI.VariableKey(ActivePowerVariable, InterruptiblePowerLoad), true, 2),
+        (PSI.VariableKey(ActivePowerVariable, RenewableDispatch), true, 3),
+        (PSI.VariableKey(ActivePowerVariable, ThermalStandard), false, 5),
+    )
+    cache = PSI.OptimizationOutputCaches()
+    mismatch = nothing
+    function check_invariant!(op)
+        if isnothing(mismatch) && PSI.get_size(cache) != PSI._compute_size(cache)
+            mismatch = (op, PSI.get_size(cache), PSI._compute_size(cache))
+        end
+    end
+
+    # Empty cache (no keys yet), then register per-key caches.
+    check_invariant!(:init)
+    for (k, keep, _) in specs
+        PSI.add_output_cache!(cache, model, k, PSI.CacheFlushRule(keep))
+        check_invariant!(:add_cache)
+    end
+
+    # Property check: incremental size matches full recomputation across randomized
+    # appends, full-cache evictions / non-evictions, flushes, discards, replacements,
+    # and clean empty!.
+    t = Dates.DateTime("2020-01-01T00:00:00")
+    for _ in 1:100
+        k, keep, n = specs[rand(rng, 1:length(specs))]
+        oc = PSI.get_output_cache(cache, model, k)
+        r = rand(rng)
+        if r < 0.55
+            t += Dates.Hour(1)
+            PSI.add_result!(cache, oc, t, ones(n), rand(rng, Bool))
+            check_invariant!(:add_result)
+        elseif r < 0.80 && PSI.has_dirty(oc)
+            ts, _ = PSI.get_dirty_data_to_flush!(oc)
+            check_invariant!(:flush)
+            if !keep
+                k_drop = rand(rng, 1:length(ts))
+                PSI.discard_results!(cache, oc, ts[1:k_drop])
+                check_invariant!(:discard)
+            end
+        elseif r < 0.92
+            PSI.add_output_cache!(cache, model, k, PSI.CacheFlushRule(keep))
+            check_invariant!(:replace_cache)
+        else
+            for c in values(cache.data)
+                PSI.has_dirty(c) && PSI.get_dirty_data_to_flush!(c)
+            end
+            empty!(cache)
+            check_invariant!(:empty)
+        end
+    end
+
+    # Error-path edge cases: duplicate timestamp and partial-failure empty!.
+    for (k, keep, _) in specs
+        PSI.add_output_cache!(cache, model, k, PSI.CacheFlushRule(keep))
+    end
+    for (i, (k, _, n)) in enumerate(specs)
+        t += Dates.Hour(1)
+        oc = PSI.get_output_cache(cache, model, k)
+        PSI.add_result!(cache, oc, t, ones(n), false)
+        i < length(specs) && PSI.get_dirty_data_to_flush!(oc)
+    end
+    last_oc = PSI.get_output_cache(cache, model, specs[end][1])
+    @test_throws IS.InvalidValue PSI.add_result!(
+        cache,
+        last_oc,
+        t,
+        ones(specs[end][3]),
+        false,
+    )
+    check_invariant!(:duplicate_throw)
+
+    @test_throws AssertionError empty!(cache)
+    check_invariant!(:dirty_empty_throw)
+
+    for c in values(cache.data)
+        PSI.has_dirty(c) && PSI.get_dirty_data_to_flush!(c)
+    end
+    empty!(cache)
+    check_invariant!(:final_empty)
+
+    @test isnothing(mismatch)
+    @test PSI.get_size(cache) == 0
 end
 
 # TODO: test optimizer stats
