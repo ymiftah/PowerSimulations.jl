@@ -55,8 +55,8 @@ function Base.empty!(cache::OptimizationOutputCache)
 end
 
 """
-Add result to the cache. Returns the change in `get_size(cache)`, which is negative when an
-entry is evicted to make room.
+Add result to the cache. Returns the change in `get_size(cache)` (`0` when a clean entry is
+evicted to make room, `cache.size_per_entry` otherwise).
 """
 function add_result!(cache::OptimizationOutputCache,
     timestamp::Dates.DateTime,

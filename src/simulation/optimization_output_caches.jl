@@ -35,9 +35,10 @@ Empty the [`OptimizationOutputCaches`](@ref)
 """
 function Base.empty!(cache::OptimizationOutputCaches)
     for output_cache in values(cache.data)
+        size_before = get_size(output_cache)
         empty!(output_cache)
+        cache.size -= size_before
     end
-    cache.size = 0
     return
 end
 
