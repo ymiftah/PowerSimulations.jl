@@ -361,3 +361,58 @@ end
     test_ic_serialization_outputs(model; ic_file_exists = false, message = "skip")
     @test run!(model) == PSI.RunStatus.SUCCESSFULLY_FINALIZED
 end
+
+@testset "Parameter updates skip devices without time series on EmulationModel and DecisionModel" begin
+    sys = PSB.build_system(
+        PSITestSystems,
+        "c_sys5_uc";
+        add_single_time_series = true,
+        force_build = true,
+    )
+    loads = sort!(collect(PSY.get_components(PowerLoad, sys)); by = PSY.get_name)
+    dropped = first(loads)
+    PSY.remove_time_series!(sys, PSY.SingleTimeSeries, dropped, "max_active_power")
+    kept_names = [PSY.get_name(l) for l in loads[2:end]]
+    key = PSI.ParameterKey(ActivePowerTimeSeriesParameter, PowerLoad)
+
+    # EmulationModel: previously threw ArgumentError when only a subset had the series.
+    em = EmulationModel(
+        get_thermal_dispatch_template_network(),
+        sys;
+        optimizer = HiGHS_optimizer,
+    )
+    @test build!(em; executions = 3, output_dir = mktempdir(; cleanup = true)) ==
+          PSI.ModelBuildStatus.BUILT
+    @test run!(em) == PSI.RunStatus.SUCCESSFULLY_FINALIZED
+    em_vals = read_parameter(OptimizationProblemResults(em), key)
+    @test issetequal(unique(em_vals.name), kept_names)
+
+    # DecisionModel simulation: updates registered components without per-step has_time_series.
+    PSY.transform_single_time_series!(sys, Hour(2), Hour(1))
+    dm = DecisionModel(
+        get_thermal_dispatch_template_network(),
+        sys;
+        name = "ED",
+        optimizer = HiGHS_optimizer,
+        horizon = Hour(2),
+        interval = Hour(1),
+    )
+    sim = Simulation(;
+        name = "partial_ts_update",
+        steps = 2,
+        models = SimulationModels(; decision_models = [dm]),
+        sequence = SimulationSequence(;
+            models = SimulationModels(; decision_models = [dm]),
+            ini_cond_chronology = InterProblemChronology(),
+        ),
+        simulation_folder = mktempdir(; cleanup = true),
+    )
+    @test build!(sim) == PSI.SimulationBuildStatus.BUILT
+    @test execute!(sim) == PSI.RunStatus.SUCCESSFULLY_FINALIZED
+    dm_vals = read_realized_parameter(
+        get_decision_problem_results(SimulationResults(sim), "ED"),
+        "ActivePowerTimeSeriesParameter__PowerLoad";
+        table_format = TableFormat.WIDE,
+    )
+    @test issetequal(setdiff(names(dm_vals), ["DateTime"]), kept_names)
+end
