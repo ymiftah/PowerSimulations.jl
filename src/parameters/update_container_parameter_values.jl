@@ -74,12 +74,12 @@ function _update_parameter_values!(
     parent_param = parameter_array.data
     name_lookup = parameter_array.lookup[1]
     additional_axes = lookup_additional_axes(parameter_array)
+    component_name_to_ts_uuid = attributes.component_name_to_ts_uuid
     ts_uuids = Set{String}()
     for component in components
-        if !PSY.has_time_series(component, U, ts_name)
-            continue
-        end
-        ts_uuid = _get_ts_uuid(attributes, PSY.get_name(component))
+        # Only components that carried the series at build time are registered.
+        ts_uuid = get(component_name_to_ts_uuid, PSY.get_name(component), nothing)
+        isnothing(ts_uuid) && continue
         if !(ts_uuid in ts_uuids)
             ts_vector = get_time_series_values!(
                 U,
@@ -234,9 +234,12 @@ function _update_parameter_values!(
     # Hoist the underlying dense storage and per-component name lookup once.
     parent_param = parameter_array.data
     name_lookup = parameter_array.lookup[1]
+    component_name_to_ts_uuid = attributes.component_name_to_ts_uuid
     ts_uuids = Set{String}()
     for component in components
-        ts_uuid = _get_ts_uuid(attributes, PSY.get_name(component))
+        # Only components that carried the series at build time are registered.
+        ts_uuid = get(component_name_to_ts_uuid, PSY.get_name(component), nothing)
+        isnothing(ts_uuid) && continue
         if !(ts_uuid in ts_uuids)
             # Note: This interface reads one single value per component at a time.
             value = get_time_series_values!(
