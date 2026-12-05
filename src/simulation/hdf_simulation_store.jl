@@ -860,8 +860,9 @@ function _create_dataset(group, name, reqs)
 end
 
 function _deserialize_attributes!(store::HdfSimulationStore)
+    raw_key_lookup = get_container_key_lookup(store)
     container_key_lookup = Dict(
-        _escape_dataset_name(k) => v for (k, v) in get_container_key_lookup(store)
+        _escape_dataset_name(k) => v for (k, v) in raw_key_lookup
     )
     group = store.file["simulation"]
     initial_time = Dates.DateTime(HDF5.read(HDF5.attributes(group)["initial_time"]))
@@ -905,7 +906,9 @@ function _deserialize_attributes!(store::HdfSimulationStore)
                         resolution,
                         initial_time,
                     )
-                    container_key = container_key_lookup[name]
+                    container_key = get(container_key_lookup, name) do
+                        raw_key_lookup[name]
+                    end
                     getfield(get_dm_data(store)[model_name], type)[container_key] = item
                     add_output_cache!(
                         store.cache,
@@ -953,7 +956,9 @@ function _deserialize_attributes!(store::HdfSimulationStore)
                     resolution,
                     initial_time,
                 )
-                container_key = container_key_lookup[name]
+                container_key = get(container_key_lookup, name) do
+                    raw_key_lookup[name]
+                end
                 getfield(store.em_data, type)[container_key] = item
                 add_output_cache!(store.cache, model_name, container_key, CacheFlushRule())
             end

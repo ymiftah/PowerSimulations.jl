@@ -202,20 +202,20 @@ end
     _verify_read_results(path, sim, variables, model_defs, seed)
 end
 
-@testset "Test SimulationStore keys whose meta contains '/'" begin
+@testset "Test SimulationStore keys whose meta contains '/' or '%'" begin
     sim = Dict(
         "initial_time" => Dates.DateTime("2020-01-01T00:00:00"),
         "step_resolution" => Dates.Hour(1),
         "num_steps" => 2,
     )
     # '/' is an HDF5 group separator; "a%2Fb" must not collide with "a/b" once escaped.
+    pct_key = PSI.VariableKey(ActivePowerVariable, ThermalStandard, "50%")
     variables = Dict(
-        PSI.VariableKey(ActivePowerVariable, ThermalStandard, "N>>X/1@2020-01-01#1") =>
-            Dict("keep_in_cache" => true),
         PSI.VariableKey(ActivePowerVariable, ThermalStandard, "a/b") =>
             Dict("keep_in_cache" => true),
         PSI.VariableKey(ActivePowerVariable, ThermalStandard, "a%2Fb") =>
             Dict("keep_in_cache" => true),
+        pct_key => Dict("keep_in_cache" => true),
     )
     model_defs = OrderedDict(
         :ED => Dict(
@@ -241,6 +241,20 @@ end
             "ActivePowerVariable__ThermalStandard__a/b",
         )
     end
+
+    # Legacy stores with unescaped '%' dataset names still reopen and read cleanly.
+    raw_name = PSI.encode_key_as_string(pct_key)
+    escaped_name = PSI._make_dataset_name(pct_key)
+    PSI.HDF5.h5open(joinpath(path, HDF_FILENAME), "r+") do file
+        grp = file["simulation/decision_models/ED/variables"]
+        PSI.HDF5.move_link(grp, escaped_name, raw_name)
+        PSI.HDF5.move_link(
+            grp,
+            PSI._make_column_name(escaped_name),
+            PSI._make_column_name(raw_name),
+        )
+    end
+    _verify_read_results(path, sim, variables, model_defs, seed)
 end
 
 @testset "Test OptimizationOutputCache" begin
